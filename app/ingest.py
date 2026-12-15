@@ -1,0 +1,209 @@
+"""Fetching the video with yt-dlp.
+
+yt-dlp is used as a library so the same code serves the CLI, the worker threads
+and the API.  Audio is always extracted; the video file itself is only kept when
+the app has to play the video back itself (sources without an embeddable player,
+or ``STORE_VIDEO=true``).
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+from .config import Settings
+
+logger = logging.getLogger(__name__)
+
+ProgressFn = Callable[[int, str], None]
+
+
+class IngestError(RuntimeError):
+    """A human-readable reason why the video could not be fetched."""
+
+
+@dataclass
+class FetchedVideo:
+    title: str
+    channel: str
+    duration_seconds: float
+    thumbnail_url: str
+    audio_path: Path
+    video_path: Path | None = None
+    webpage_url: str = ""
+    description: str = ""
+    language: str = ""
+    extra: dict[str, Any] = field(default_factory=dict)
+
+
+def _ydl_options(settings: Settings, target: Path, want_video: bool) -> dict[str, Any]:
+    options: dict[str, Any] = {
+        "outtmpl": str(target / "%(id)s.%(ext)s"),
+        "quiet": True,
+        "no_warnings": True,
+        "noprogress": True,
+        "noplaylist": True,
+        "retries": 3,
+        "socket_timeout": 30,
+        "format": "bestvideo[height<=720]+bestaudio/best" if want_video else settings.yt_dlp_format,
+    }
+    if settings.yt_dlp_cookies_file:
+        options["cookiefile"] = settings.yt_dlp_cookies_file
+    if settings.yt_dlp_proxy:
+        options["proxy"] = settings.yt_dlp_proxy
+    if not want_video:
+        options["postprocessors"] = [
+            {
+                "key": "FFmpegExtractAudio",
+                "preferredcodec": "mp3",
+                "preferredquality": "96",
+            }
+        ]
+    else:
+        options["merge_output_format"] = "mp4"
+        options["postprocessors"] = [
+            {"key": "FFmpegVideoRemuxer", "preferedformat": "mp4"},
+        ]
+    return options
+
+
+def _friendly_error(exc: Exception) -> str:
+    text = str(exc)
+    lowered = text.lower()
+    if "sign in to confirm" in lowered or "not a bot" in lowered:
+        return (
+            "YouTube asked this server to prove it is not a bot. This happens on datacenter "
+            "and cloud IPs. Run VidMind from a home connection, or point YT_DLP_COOKIES_FILE "
+            "at a cookies.txt exported from a browser where you are signed in."
+        )
+    if "private" in lowered:
+        return "That video is private, so it cannot be downloaded."
+    if "age" in lowered and "restrict" in lowered:
+        return "That video is age restricted and cannot be downloaded without cookies."
+    if "unavailable" in lowered:
+        return "That video is unavailable (removed, region blocked, or a live stream that has not ended)."
+    if "login" in lowered or "cookies" in lowered:
+        return (
+            "This video needs a signed-in session. Set YT_DLP_COOKIES_FILE to a cookies.txt "
+            "exported from your browser."
+        )
+    return f"Could not fetch the video: {text[:400]}"
+
+
+def fetch_video(
+    url: str,
+    settings: Settings,
+    workdir: Path,
+    *,
+    want_video: bool = False,
+    progress: ProgressFn | None = None,
+) -> FetchedVideo:
+    try:
+        import yt_dlp
+    except ImportError as exc:  # pragma: no cover
+        raise IngestError("yt-dlp is not installed. Run `pip install yt-dlp`.") from exc
+
+    workdir.mkdir(parents=True, exist_ok=True)
+    options = _ydl_options(settings, workdir, want_video)
+
+    def hook(status: dict[str, Any]) -> None:
+        if not progress:
+            return
+        if status.get("status") == "downloading":
+            total = status.get("total_bytes") or status.get("total_bytes_estimate") or 0
+            done = status.get("downloaded_bytes") or 0
+            if total:
+                percent = min(90, int(85 * done / total))
+                progress(percent, "Downloading the video")
+        elif status.get("status") == "finished":
+            progress(92, "Download finished")
+
+    options["progress_hooks"] = [hook]
+
+    try:
+        with yt_dlp.YoutubeDL(options) as ydl:
+            info = ydl.extract_info(url, download=True)
+    except Exception as exc:  # noqa: BLE001 - yt-dlp raises many types
+        raise IngestError(_friendly_error(exc)) from exc
+
+    if not info:
+        raise IngestError("yt-dlp returned no information for that link.")
+    if info.get("_type") == "playlist":
+        entries = [entry for entry in info.get("entries") or [] if entry]
+        if not entries:
+            raise IngestError("That link points to an empty playlist.")
+        info = entries[0]
+
+    duration = float(info.get("duration") or 0)
+    if duration and duration > settings.max_video_minutes * 60:
+        raise IngestError(
+            f"That video is {int(duration // 60)} minutes long. The limit is "
+            f"{settings.max_video_minutes} minutes (raise MAX_VIDEO_MINUTES to change it)."
+        )
+
+    audio_path = _find_output(workdir, info.get("id", ""), ("mp3", "m4a", "webm", "opus", "wav"))
+    if audio_path is None:
+        raise IngestError("The audio track could not be extracted. Is ffmpeg installed?")
+
+    video_path = None
+    if want_video:
+        video_path = _find_output(workdir, info.get("id", ""), ("mp4", "mkv", "webm"))
+
+    return FetchedVideo(
+        title=(info.get("title") or "Untitled video").strip(),
+        channel=(info.get("channel") or info.get("uploader") or "").strip(),
+        duration_seconds=duration,
+        thumbnail_url=info.get("thumbnail") or "",
+        audio_path=audio_path,
+        video_path=video_path,
+        webpage_url=info.get("webpage_url") or url,
+        description=(info.get("description") or "")[:4000],
+        language=info.get("language") or "",
+        extra={"extractor": info.get("extractor_key") or info.get("extractor") or ""},
+    )
+
+
+def _find_output(directory: Path, video_id: str, extensions: tuple[str, ...]) -> Path | None:
+    candidates: list[Path] = []
+    for extension in extensions:
+        candidates.extend(directory.glob(f"*.{extension}"))
+    if not candidates:
+        candidates = [p for p in directory.iterdir() if p.is_file()]
+    if not candidates:
+        return None
+    if video_id:
+        preferred = [p for p in candidates if video_id in p.name]
+        if preferred:
+            return max(preferred, key=lambda p: p.stat().st_size)
+    return max(candidates, key=lambda p: p.stat().st_size)
+
+
+def probe_metadata(url: str, settings: Settings) -> dict[str, Any]:
+    """Cheap metadata-only pass, used to show a title before the download starts."""
+    try:
+        import yt_dlp
+
+        options: dict[str, Any] = {"quiet": True, "no_warnings": True, "skip_download": True}
+        if settings.yt_dlp_cookies_file:
+            options["cookiefile"] = settings.yt_dlp_cookies_file
+        if settings.yt_dlp_proxy:
+            options["proxy"] = settings.yt_dlp_proxy
+        with yt_dlp.YoutubeDL(options) as ydl:
+            info = ydl.extract_info(url, download=False)
+        if info and info.get("_type") == "playlist":
+            entries = [entry for entry in info.get("entries") or [] if entry]
+            info = entries[0] if entries else None
+        if not info:
+            return {}
+        return {
+            "title": info.get("title") or "",
+            "channel": info.get("channel") or info.get("uploader") or "",
+            "duration_seconds": float(info.get("duration") or 0),
+            "thumbnail_url": info.get("thumbnail") or "",
+        }
+    except Exception as exc:  # noqa: BLE001 - metadata is best effort
+        logger.info("metadata probe failed for %s: %s", url, exc)
+        return {}

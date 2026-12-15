@@ -1,0 +1,32 @@
+{
+  "title": "How to brew a better cup of coffee",
+  "channel": "Test Fixture",
+  "duration_seconds": 184.0,
+  "segments": [
+    {"start": 0.0, "end": 6.4, "text": "Most people ruin their coffee before the water ever touches the grounds."},
+    {"start": 6.4, "end": 13.2, "text": "The first thing that matters is the grind, and the grind has to match the brewer."},
+    {"start": 13.2, "end": 20.1, "text": "A coarse grind in a French press tastes round and sweet. A fine grind in the same press turns bitter and muddy."},
+    {"start": 20.1, "end": 27.5, "text": "The second thing is the ratio. I use sixty grams of coffee for one litre of water."},
+    {"start": 27.5, "end": 34.0, "text": "If your coffee tastes weak, add coffee before you add more time."},
+    {"start": 34.0, "end": 41.3, "text": "Water temperature is the variable nobody checks. Boiling water burns the grounds."},
+    {"start": 41.3, "end": 48.6, "text": "Let the kettle rest for thirty seconds after it boils, so you are brewing at about ninety-three degrees."},
+    {"start": 48.6, "end": 55.9, "text": "Now the pour. A slow, even pour keeps the bed of coffee level and extracts everything at the same rate."},
+    {"start": 55.9, "end": 63.1, "text": "If you dump all the water in at once, the water finds channels and most of the coffee never gets touched."},
+    {"start": 63.1, "end": 70.4, "text": "For a pour over, bloom the coffee first: a small amount of water, then wait thirty seconds."},
+    {"start": 70.4, "end": 77.8, "text": "The bloom releases carbon dioxide, and that gas is what makes coffee taste flat if you skip it."},
+    {"start": 77.8, "end": 85.2, "text": "Total brew time for a pour over should land between two and a half and three and a half minutes."},
+    {"start": 85.2, "end": 92.6, "text": "If it finishes in ninety seconds, your grind is too coarse or your pour was too fast."},
+    {"start": 92.6, "end": 100.0, "text": "If it takes five minutes, the grind is too fine and you will taste the paper and the bitterness."},
+    {"start": 100.0, "end": 107.4, "text": "Freshness is the last one. Coffee is best between four days and four weeks after roast."},
+    {"start": 107.4, "end": 114.8, "text": "Supermarket coffee with a best before date a year away is already stale when you open it."},
+    {"start": 114.8, "end": 122.2, "text": "Store beans whole, in an airtight container, away from light, and grind them right before brewing."},
+    {"start": 122.2, "end": 129.6, "text": "Cleaning is the thing people skip. Old oils in the brewer turn rancid and ruin every cup after."},
+    {"start": 129.6, "end": 137.0, "text": "Rinse the paper filter, wash the carafe with hot water, and once a week use a little coffee cleaner."},
+    {"start": 137.0, "end": 144.4, "text": "Let me put the whole recipe together, because that is what people actually ask for."},
+    {"start": 144.4, "end": 151.8, "text": "Sixty grams of coffee, ground medium fine, one litre of water at ninety-three degrees."},
+    {"start": 151.8, "end": 159.2, "text": "Bloom with a hundred grams of water for thirty seconds, then pour the rest in two slow circles."},
+    {"start": 159.2, "end": 166.6, "text": "The whole thing should finish in about three minutes, and it should taste sweet before it tastes bitter."},
+    {"start": 166.6, "end": 174.0, "text": "Change one variable at a time. If you change the grind and the ratio together you learn nothing."},
+    {"start": 174.0, "end": 184.0, "text": "Write down what you did, and in a week you will have a recipe that is yours."}
+  ]
+}

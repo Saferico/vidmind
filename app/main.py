@@ -1,0 +1,298 @@
+"""FastAPI app: the HTTP surface and the static UI."""
+
+from __future__ import annotations
+
+import json
+import logging
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from fastapi import Body, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from . import db, pipeline
+from .chat import answer as answer_question
+from .config import get_settings
+from .utils import UnsupportedURLError, extract_video
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
+logger = logging.getLogger(__name__)
+
+STATIC_DIR = Path(__file__).parent / "static"
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    settings = get_settings()
+    db.init_db()
+    interrupted = db.recover_interrupted_jobs()
+    if interrupted:
+        logger.warning("marked %s interrupted jobs as failed", interrupted)
+    pipeline.start_workers(settings)
+    logger.info(
+        "VidMind ready - transcriber=%s model=%s llm=%s",
+        settings.transcriber,
+        settings.whisper_model,
+        settings.provider_note,
+    )
+    yield
+    pipeline.shutdown_workers()
+
+
+app = FastAPI(title="VidMind", version="1.0.0", lifespan=lifespan)
+
+
+# --------------------------------------------------------------------------
+# request bodies
+# --------------------------------------------------------------------------
+class CreateVideoRequest(BaseModel):
+    url: str = Field(..., min_length=4, max_length=2000)
+    force: bool = False
+
+
+class ChatRequest(BaseModel):
+    question: str = Field(..., min_length=1, max_length=2000)
+
+
+# --------------------------------------------------------------------------
+# serialisation
+# --------------------------------------------------------------------------
+def player_for(video: dict[str, Any]) -> dict[str, Any]:
+    settings = get_settings()
+    platform = video.get("platform") or ""
+    if video.get("has_media") and (settings.store_video or platform not in {"youtube", "facebook"}):
+        return {
+            "kind": "html5",
+            "src": f"/api/videos/{video['id']}/media",
+            "poster": video.get("thumbnail_url") or "",
+        }
+    try:
+        ref = extract_video(video["url"])
+    except UnsupportedURLError:
+        return {"kind": "none"}
+    if ref.platform == "youtube":
+        return {"kind": "youtube", "video_id": ref.video_id}
+    if ref.platform == "facebook":
+        return {"kind": "facebook", "url": video["url"], "video_id": ref.video_id}
+    return {"kind": "none"}
+
+
+def serialise(video: dict[str, Any], *, include_transcript: bool = False) -> dict[str, Any]:
+    mindmap = None
+    if video.get("mindmap_json"):
+        try:
+            mindmap = json.loads(video["mindmap_json"])
+        except json.JSONDecodeError:
+            mindmap = None
+    payload: dict[str, Any] = {
+        "id": video["id"],
+        "url": video["url"],
+        "platform": video.get("platform"),
+        "platform_video_id": video.get("platform_video_id"),
+        "title": video.get("title") or "Untitled video",
+        "channel": video.get("channel") or "",
+        "duration_seconds": video.get("duration_seconds") or 0,
+        "thumbnail_url": video.get("thumbnail_url") or "",
+        "language": video.get("language") or "",
+        "status": video.get("status"),
+        "progress": video.get("progress") or 0,
+        "stage_message": video.get("stage_message") or "",
+        "error": video.get("error"),
+        "analysis_mode": video.get("analysis_mode"),
+        "llm_provider": video.get("llm_provider"),
+        "llm_model": video.get("llm_model"),
+        "summary_markdown": video.get("summary_markdown") or "",
+        "mindmap": mindmap,
+        "word_count": video.get("word_count") or 0,
+        "created_at": video.get("created_at"),
+        "finished_at": video.get("finished_at"),
+        "player": player_for(video),
+    }
+    if include_transcript:
+        try:
+            payload["transcript"] = json.loads(video.get("transcript_json") or "[]")
+        except json.JSONDecodeError:
+            payload["transcript"] = []
+    return payload
+
+
+def _require_video(video_id: str) -> dict[str, Any]:
+    video = db.get_video(video_id)
+    if not video:
+        raise HTTPException(status_code=404, detail="No such video.")
+    return video
+
+
+# --------------------------------------------------------------------------
+# routes
+# --------------------------------------------------------------------------
+@app.get("/api/health")
+def health() -> dict[str, Any]:
+    settings = get_settings()
+    return {
+        "ok": True,
+        "version": app.version,
+        "transcriber": settings.transcriber,
+        "whisper_model": settings.whisper_model if settings.transcriber == "local" else settings.asr_model,
+        "llm_configured": settings.llm_configured,
+        "llm_provider": settings.llm_provider,
+        "llm_model": settings.llm_model if settings.llm_configured else "",
+        "llm_note": settings.provider_note,
+        "allow_any_url": settings.allow_any_url,
+        "store_video": settings.store_video,
+        "max_video_minutes": settings.max_video_minutes,
+    }
+
+
+@app.get("/api/videos")
+def list_videos(limit: int = 30) -> dict[str, Any]:
+    videos = db.list_videos(limit=max(1, min(100, limit)))
+    return {"videos": [serialise(video) for video in videos]}
+
+
+@app.post("/api/videos", status_code=201)
+def create_video(body: CreateVideoRequest) -> dict[str, Any]:
+    settings = get_settings()
+    url = body.url.strip()
+    try:
+        ref = extract_video(url)
+        platform, platform_id, canonical = ref.platform, ref.video_id, ref.canonical_url
+        want_video = settings.store_video
+    except UnsupportedURLError:
+        if not settings.allow_any_url:
+            raise
+        platform, platform_id, canonical = "other", url, url
+        want_video = True
+
+    existing = db.get_video_by_platform_id(platform, platform_id)
+    if existing and not body.force:
+        if existing["status"] in {"ready", "queued", "fetching", "transcribing", "analyzing"}:
+            return serialise(existing)
+
+    video_id = db.create_video(canonical, platform, platform_id)
+    pipeline.enqueue(video_id, canonical, want_video=want_video)
+    video = db.get_video(video_id)
+    assert video is not None
+    return serialise(video)
+
+
+@app.get("/api/videos/{video_id}")
+def get_video(video_id: str, transcript: bool = False) -> dict[str, Any]:
+    video = _require_video(video_id)
+    return serialise(video, include_transcript=transcript)
+
+
+@app.get("/api/videos/{video_id}/transcript")
+def get_transcript(video_id: str) -> dict[str, Any]:
+    video = _require_video(video_id)
+    try:
+        segments = json.loads(video.get("transcript_json") or "[]")
+    except json.JSONDecodeError:
+        segments = []
+    return {"id": video_id, "segments": segments, "text": video.get("transcript_text") or ""}
+
+
+@app.get("/api/videos/{video_id}/messages")
+def get_messages(video_id: str) -> dict[str, Any]:
+    _require_video(video_id)
+    return {"messages": db.list_messages(video_id)}
+
+
+@app.post("/api/videos/{video_id}/chat")
+def chat(video_id: str, body: ChatRequest) -> dict[str, Any]:
+    video = _require_video(video_id)
+    if video["status"] != "ready":
+        raise HTTPException(status_code=409, detail="This video is still being processed.")
+    try:
+        segments = json.loads(video.get("transcript_json") or "[]")
+    except json.JSONDecodeError:
+        segments = []
+    if not segments:
+        raise HTTPException(status_code=409, detail="This video has no transcript.")
+
+    history = db.list_messages(video_id)
+    db.add_message(video_id, "user", body.question)
+    try:
+        result = answer_question(
+            question=body.question,
+            segments=segments,
+            title=video.get("title") or "",
+            duration_seconds=float(video.get("duration_seconds") or 0),
+            history=history,
+            settings=get_settings(),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    message = db.add_message(
+        video_id, "assistant", result["answer"], citations=result.get("citations", [])
+    )
+    return {
+        "message": message,
+        "mode": result.get("mode"),
+        "note": result.get("note", ""),
+    }
+
+
+@app.delete("/api/videos/{video_id}/messages")
+def clear_messages(video_id: str) -> dict[str, Any]:
+    _require_video(video_id)
+    db.clear_messages(video_id)
+    return {"ok": True}
+
+
+@app.post("/api/videos/{video_id}/retry")
+def retry_video(video_id: str) -> dict[str, Any]:
+    _require_video(video_id)
+    pipeline.retry(video_id)
+    video = db.get_video(video_id)
+    assert video is not None
+    return serialise(video)
+
+
+@app.delete("/api/videos/{video_id}")
+def delete_video(video_id: str) -> dict[str, Any]:
+    _require_video(video_id)
+    db.delete_video(video_id)
+    return {"ok": True}
+
+
+@app.get("/api/videos/{video_id}/media")
+def get_media(video_id: str):
+    video = _require_video(video_id)
+    path = pipeline.media_path(video)
+    if not path:
+        raise HTTPException(status_code=404, detail="No stored media for this video.")
+    media_type = "video/mp4"
+    if path.suffix.lower() == ".webm":
+        media_type = "video/webm"
+    elif path.suffix.lower() == ".mkv":
+        media_type = "video/x-matroska"
+    return FileResponse(path, media_type=media_type, filename=path.name)
+
+
+@app.get("/api/videos/{video_id}/events")
+def get_events(video_id: str) -> dict[str, Any]:
+    _require_video(video_id)
+    return {"events": db.list_events(video_id)}
+
+
+@app.exception_handler(UnsupportedURLError)
+def unsupported_url_handler(request: Request, exc: UnsupportedURLError) -> JSONResponse:
+    return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
+# --------------------------------------------------------------------------
+# static UI
+# --------------------------------------------------------------------------
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+@app.get("/")
+def index():
+    return FileResponse(STATIC_DIR / "index.html")

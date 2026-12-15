@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VidMind - a video into a map you can click</title>
+<meta name="description" content="Paste a video link and get a transcript, a summary, a mind map and a chat. Click any point to play that exact moment.">
+<link rel="stylesheet" href="/static/styles.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>&#9654;</text></svg>">
+</head>
+<body>
+
+<header class="topbar">
+  <a class="brand" href="/" id="brand">
+    <span class="brand-mark" aria-hidden="true"></span>
+    <span class="brand-name">VidMind</span>
+  </a>
+  <div class="topbar-right">
+    <span class="chip" id="health-chip" title="Model status">
+      <span class="dot" id="health-dot"></span>
+      <span id="health-text">checking</span>
+    </span>
+    <a class="ghost-link" href="https://github.com/" id="repo-link" hidden>GitHub</a>
+  </div>
+</header>
+
+<main>
+  <!-- ================= home ================= -->
+  <section class="home" id="home">
+    <div class="hero">
+      <h1>See the whole video<br>before you watch it</h1>
+      <p class="hero-sub">Paste a link and get the transcript, the summary and a mind map.
+        Click any point to play that exact moment. Ask it anything.</p>
+
+      <form class="url-form" id="url-form" autocomplete="off">
+        <input id="url-input" type="text" inputmode="url" spellcheck="false"
+               placeholder="https://www.youtube.com/watch?v=..." aria-label="Video link">
+        <button type="submit" id="url-submit">Make the map</button>
+      </form>
+      <p class="hero-hint" id="hero-hint">Public YouTube and Facebook videos with speech.
+        Everything runs on this machine.</p>
+
+      <div class="recent" id="recent" hidden>
+        <div class="recent-head">
+          <h2>Recent maps</h2>
+          <button class="link-button" id="recent-clear" type="button">hide</button>
+        </div>
+        <div class="cards" id="recent-cards"></div>
+      </div>
+    </div>
+
+    <div class="feature-row">
+      <div class="feature">
+        <h3>A map that plays</h3>
+        <p>Every point opens the video at the second it was said. Fold what you don't need.</p>
+      </div>
+      <div class="feature">
+        <h3>The full summary</h3>
+        <p>Read the whole talk in a few minutes. Every time in the text is a button.</p>
+      </div>
+      <div class="feature">
+        <h3>A chat that watched it</h3>
+        <p>Ask anything. Answers come only from the video, with the moments to check.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= viewer ================= -->
+  <section class="viewer" id="viewer" hidden>
+    <div class="viewer-grid">
+
+      <!-- left: player + chat -->
+      <div class="col-left">
+        <div class="player-shell">
+          <div class="player" id="player"></div>
+          <div class="player-placeholder" id="player-placeholder" hidden>
+            <p>No player for this source. The transcript and timestamps still work.</p>
+          </div>
+        </div>
+
+        <div class="video-head">
+          <div class="video-head-text">
+            <h1 id="video-title">Untitled video</h1>
+            <p class="video-meta" id="video-meta"></p>
+          </div>
+          <div class="video-actions">
+            <a class="ghost-link" id="source-link" target="_blank" rel="noopener noreferrer">Open source</a>
+            <button class="ghost-link danger" id="delete-button" type="button">Delete</button>
+          </div>
+        </div>
+
+        <div class="status-card" id="status-card" hidden>
+          <div class="status-line">
+            <span id="status-stage">Working</span>
+            <span id="status-percent">0%</span>
+          </div>
+          <div class="bar"><div class="bar-fill" id="status-bar"></div></div>
+          <p class="status-note" id="status-note">You can leave this page, it keeps working.</p>
+          <button class="link-button" id="retry-button" type="button" hidden>Try again</button>
+        </div>
+
+        <section class="chat" id="chat-section">
+          <div class="chat-head">
+            <h2>Ask the video</h2>
+            <button class="link-button" id="chat-clear" type="button">clear</button>
+          </div>
+          <div class="chat-log" id="chat-log"></div>
+          <form class="chat-form" id="chat-form" autocomplete="off">
+            <input id="chat-input" type="text" placeholder="What did they say about...?" aria-label="Your question">
+            <button type="submit" id="chat-submit">Ask</button>
+          </form>
+          <div class="chat-suggestions" id="chat-suggestions"></div>
+        </section>
+      </div>
+
+      <!-- right: the artifacts -->
+      <aside class="col-right">
+        <div class="tabs" role="tablist">
+          <button class="tab is-active" data-tab="map" role="tab">Mind map</button>
+          <button class="tab" data-tab="summary" role="tab">Summary</button>
+          <button class="tab" data-tab="transcript" role="tab">Transcript</button>
+        </div>
+
+        <div class="tab-panel is-active" id="panel-map">
+          <div class="panel-tools">
+            <button class="link-button" id="map-expand" type="button">expand all</button>
+            <button class="link-button" id="map-collapse" type="button">fold all</button>
+          </div>
+          <div class="mindmap" id="mindmap"></div>
+        </div>
+
+        <div class="tab-panel" id="panel-summary">
+          <div class="summary" id="summary"></div>
+        </div>
+
+        <div class="tab-panel" id="panel-transcript">
+          <div class="panel-tools">
+            <input id="transcript-search" class="search" type="search" placeholder="Find in transcript">
+            <span class="muted small" id="transcript-count"></span>
+          </div>
+          <div class="transcript" id="transcript"></div>
+        </div>
+      </aside>
+    </div>
+  </section>
+</main>
+
+<div class="toast" id="toast" hidden></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

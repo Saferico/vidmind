@@ -1,0 +1,29 @@
+# runtime data
+data/
+*.db
+*.db-wal
+*.db-shm
+media/
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+
+# secrets and local config
+.env
+.env.local
+
+# models
+*.gguf
+*.bin
+
+# editors / os
+.DS_Store
+.idea/
+.vscode/
