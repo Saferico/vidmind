@@ -22,7 +22,7 @@ It runs on your own machine. No account, no API key, no cloud. Transcription is 
 You need Docker and about 4 GB of disk (the app image with the whisper model, plus the language model).
 
 ```bash
-git clone https://github.com/YOUR-NAME/vidmind.git
+git clone https://github.com/Saferico/vidmind.git
 cd vidmind
 docker compose up --build
 ```
@@ -51,7 +51,7 @@ ollama pull qwen2.5:3b-instruct
 ollama serve                       # if it is not already running
 
 # 2. the app
-git clone https://github.com/YOUR-NAME/vidmind.git
+git clone https://github.com/Saferico/vidmind.git
 cd vidmind
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
