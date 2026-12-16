@@ -65,18 +65,7 @@ def _extractive(
     note: str = "",
 ) -> AnalysisResult:
     summary = extractive_summary(segments, title)
-    map_data = mindmap_module.normalize(
-        extractive_mindmap(
-            segments,
-            title,
-            max_depth=settings.mindmap_max_depth,
-            max_children=settings.mindmap_max_children,
-        ),
-        duration_seconds=float(segments[-1].get("end") or 0),
-        max_depth=settings.mindmap_max_depth,
-        max_children=settings.mindmap_max_children,
-        fallback_title=title,
-    )
+    map_data = _extractive_map(segments, title, 0.0, settings)
     return AnalysisResult(
         summary_markdown=summary,
         mindmap=map_data,
@@ -115,12 +104,19 @@ def _with_model(
         temperature=0.2,
     )
     summary = _tidy_summary(summary, settings.summary_max_words)
+    if not summary:
+        raise LLMError("The model returned an empty summary.")
 
     if progress:
         progress(75, "Drawing the mind map")
-    map_data = _mindmap_with_model(
-        client, transcript, title, duration_seconds, settings, segments
-    )
+    try:
+        map_data = _mindmap_with_model(
+            client, transcript, title, duration_seconds, settings, segments
+        )
+    except LLMError as exc:
+        # The summary is already written; a failed map must not throw it away.
+        logger.info("model mind map failed (%s), using the extractive map", exc)
+        map_data = _extractive_map(segments, title, duration_seconds, settings)
 
     return AnalysisResult(
         summary_markdown=summary,
@@ -191,20 +187,28 @@ def _mindmap_with_model(
         # Small local models often return a flat chain without timestamps.
         # A correct extract beats a broken map.
         logger.info("model mind map was unusable, using the extractive map instead")
-        fallback = extractive_mindmap(
+        return _extractive_map(segments, title, duration_seconds, settings)
+    return normalized
+
+
+def _extractive_map(
+    segments: list[dict[str, Any]],
+    title: str,
+    duration_seconds: float,
+    settings: Settings,
+) -> dict[str, Any]:
+    return mindmap_module.normalize(
+        extractive_mindmap(
             segments,
             title,
             max_depth=settings.mindmap_max_depth,
             max_children=settings.mindmap_max_children,
-        )
-        return mindmap_module.normalize(
-            fallback,
-            duration_seconds=duration_seconds,
-            max_depth=settings.mindmap_max_depth,
-            max_children=settings.mindmap_max_children,
-            fallback_title=title,
-        )
-    return normalized
+        ),
+        duration_seconds=duration_seconds or float(segments[-1].get("end") or 0),
+        max_depth=settings.mindmap_max_depth,
+        max_children=settings.mindmap_max_children,
+        fallback_title=title,
+    )
 
 
 def _tidy_summary(summary: str, max_words: int) -> str:

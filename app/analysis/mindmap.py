@@ -86,16 +86,22 @@ def normalize(
                     break
         return {"title": title, "timestamp": seconds, "children": children}
 
-    root = raw
-    if isinstance(raw, list):
+    if isinstance(raw, dict):
+        root = raw
+    elif isinstance(raw, list):
+        # A bare list of themes: keep them under a synthetic root.
         root = {"title": fallback_title or "Video", "children": raw}
-    if not isinstance(raw, dict):
+    else:
         root = {"title": fallback_title or "Video", "children": []}
 
     # Some models wrap the map: {"mindmap": {...}} or {"map": {...}}
     for key in ("mindmap", "mind_map", "map", "root"):
-        if isinstance(root.get(key), dict):
-            root = root[key]
+        wrapped = root.get(key)
+        if isinstance(wrapped, dict):
+            root = wrapped
+            break
+        if isinstance(wrapped, list):
+            root = {"title": _title_of(root) or fallback_title or "Video", "children": wrapped}
             break
 
     title = _title_of(root) or fallback_title or "Video"

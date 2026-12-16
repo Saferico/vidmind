@@ -98,7 +98,7 @@ def answer(
 
     client = client or build_client(settings)
     if not client.configured:
-        return _retrieval_only(moments)
+        return _retrieval_only(moments, reason=NO_MODEL_NOTE)
 
     history_block = _history_block(history or [])
     try:
@@ -110,13 +110,13 @@ def answer(
         )
     except LLMError as exc:
         logger.warning("chat model failed, returning retrieval only: %s", exc)
-        result = _retrieval_only(moments)
+        result = _retrieval_only(moments, reason=MODEL_FAILED_NOTE)
         result["note"] = f"The model was unavailable ({str(exc)[:160]})."
         return result
 
     answer_text = (text or "").strip()
     if not answer_text:
-        return _retrieval_only(moments)
+        return _retrieval_only(moments, reason=MODEL_FAILED_NOTE)
     return {
         "answer": answer_text,
         "citations": build_citations(answer_text, moments, segments),
@@ -163,16 +163,23 @@ def _history_block(history: list[dict[str, Any]]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _retrieval_only(moments: list[dict[str, Any]]) -> dict[str, Any]:
+NO_MODEL_NOTE = (
+    "(No language model is configured, so this is the transcript search rather than a written answer. "
+    "Start the app with a model - Ollama by default - to get prose answers.)"
+)
+MODEL_FAILED_NOTE = (
+    "(The language model did not answer this time, so this is the transcript search "
+    "rather than a written answer. Ask again in a moment.)"
+)
+
+
+def _retrieval_only(moments: list[dict[str, Any]], reason: str = NO_MODEL_NOTE) -> dict[str, Any]:
     lines = ["Here are the moments where this comes up:"]
     for moment in moments[:5]:
         text = " ".join(str(moment["text"]).split())
         lines.append(f"- [{format_timestamp(moment['start'])}] {text[:320]}")
     lines.append("")
-    lines.append(
-        "(No language model is configured, so this is the transcript search rather than a written answer. "
-        "Start the app with a model - Ollama by default - to get prose answers.)"
-    )
+    lines.append(reason)
     return {
         "answer": "\n".join(lines),
         "citations": [

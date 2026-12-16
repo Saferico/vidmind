@@ -128,14 +128,18 @@ class LLMClient:
             # Some OpenAI-compatible servers reject response_format; retry without it.
             if json_mode and "response_format" in detail:
                 payload.pop("response_format", None)
-                response = httpx.post(
-                    url,
-                    json=payload,
-                    headers=headers,
-                    timeout=self.settings.llm_timeout_seconds,
-                )
+                try:
+                    response = httpx.post(
+                        url,
+                        json=payload,
+                        headers=headers,
+                        timeout=self.settings.llm_timeout_seconds,
+                    )
+                except httpx.HTTPError as exc:
+                    raise LLMError(f"Could not reach the model at {url}: {exc}.") from exc
                 if response.status_code < 400:
                     return self._openai_text(response)
+                detail = response.text[:500]
             raise LLMError(f"Model request failed ({response.status_code}): {detail}")
         return self._openai_text(response)
 
@@ -183,7 +187,12 @@ class LLMClient:
             raise LLMError(f"Could not reach Anthropic: {exc}") from exc
         if response.status_code >= 400:
             raise LLMError(f"Anthropic request failed ({response.status_code}): {response.text[:400]}")
-        data = response.json()
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise LLMError(f"Anthropic returned non-JSON: {response.text[:300]}") from exc
+        if not isinstance(data, dict):
+            raise LLMError(f"Unexpected Anthropic response: {str(data)[:300]}")
         parts = [block.get("text", "") for block in data.get("content", []) if isinstance(block, dict)]
         return "".join(parts).strip()
 
@@ -203,9 +212,11 @@ def parse_json_block(raw: str) -> Any:
         return json.loads(text)
     except json.JSONDecodeError:
         pass
-    # Fall back to scanning for a balanced object or array.
-    for opener, closer in (("{", "}"), ("[", "]")):
-        start = text.find(opener)
+    # Fall back to scanning for a balanced object or array.  Try whichever
+    # opener comes first, so "[{...}, {...}]" returns the list and not just its
+    # first object.
+    candidates = [(text.find(o), o, c) for o, c in (("{", "}"), ("[", "]"))]
+    for start, opener, closer in sorted(candidates):
         if start == -1:
             continue
         depth = 0

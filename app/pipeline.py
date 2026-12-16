@@ -47,10 +47,26 @@ def enqueue(video_id: str, url: str, *, want_video: bool = False) -> None:
     _executor.submit(_run_job, video_id, url, want_video)
 
 
+ACTIVE_STATUSES = frozenset({"queued", "fetching", "transcribing", "analyzing"})
+
+
+class JobBusyError(RuntimeError):
+    """The video already has a job queued or running."""
+
+
 def retry(video_id: str) -> None:
     video = db.get_video(video_id)
     if not video:
         raise KeyError(video_id)
+    if video.get("status") in ACTIVE_STATUSES:
+        # A second job for the same video would race the first one.
+        raise JobBusyError("This video is already being processed.")
+    settings = get_settings()
+    want_video = (
+        bool(video.get("has_media"))
+        or settings.store_video
+        or video.get("platform") not in {"youtube", "facebook"}
+    )
     db.update_video(
         video_id,
         status="queued",
@@ -59,7 +75,7 @@ def retry(video_id: str) -> None:
         error=None,
         finished_at=None,
     )
-    enqueue(video_id, video["url"], want_video=bool(video.get("has_media")))
+    enqueue(video_id, video["url"], want_video=want_video)
 
 
 def _progress(video_id: str, base: int, span: int, status: str):
@@ -76,7 +92,10 @@ def _run_job(video_id: str, url: str, want_video: bool) -> None:
     try:
         workdir.mkdir(parents=True, exist_ok=True)
         existing = db.get_video(video_id) or {}
-        resumable = bool(existing.get("transcript_json")) and existing.get("status") == "analyzing"
+        # A transcript is only stored once transcription succeeded, so its
+        # presence means a retry can skip the download and the transcription.
+        # (retry() resets the status to "queued", so the status cannot be used.)
+        resumable = bool(existing.get("transcript_json"))
 
         if resumable:
             # A retry after a failed model step reuses the transcript instead of
@@ -92,6 +111,9 @@ def _run_job(video_id: str, url: str, want_video: bool) -> None:
             want_video=want_video,
             progress=_progress(video_id, 2, 33, "fetching"),
         )
+        if db.get_video(video_id) is None:
+            _discard(workdir)  # deleted while downloading
+            return
         db.update_video(
             video_id,
             title=fetched.title,
@@ -112,6 +134,9 @@ def _run_job(video_id: str, url: str, want_video: bool) -> None:
             duration_seconds=fetched.duration_seconds,
         )
         segments = transcription["segments"]
+        if db.get_video(video_id) is None:
+            _discard(workdir)  # deleted while transcribing
+            return
         db.update_video(
             video_id,
             transcript_json=json.dumps(segments, ensure_ascii=False),
@@ -140,6 +165,7 @@ def _run_job(video_id: str, url: str, want_video: bool) -> None:
 
     except (IngestError, TranscriptionError) as exc:
         logger.warning("job %s failed: %s", video_id, exc)
+        _cleanup_quietly(workdir, settings)
         db.update_video(
             video_id,
             status="failed",
@@ -150,6 +176,7 @@ def _run_job(video_id: str, url: str, want_video: bool) -> None:
         db.log_event(video_id, "failed", str(exc))
     except Exception as exc:  # noqa: BLE001 - the job must never take the process down
         logger.exception("job %s crashed", video_id)
+        _cleanup_quietly(workdir, settings)
         db.update_video(
             video_id,
             status="failed",
@@ -190,13 +217,34 @@ def _analyse_stage(
     db.set_status(video_id, "ready", 100, "Ready")
 
 
+def _discard(workdir: Path) -> None:
+    shutil.rmtree(workdir, ignore_errors=True)
+
+
+def _cleanup_quietly(workdir: Path, settings: Settings) -> None:
+    """After a failure, drop the partial download so failed jobs do not fill the disk.
+
+    A video file that is already being served (``has_media``) is kept.
+    """
+    try:
+        if workdir.exists():
+            video = db.get_video(workdir.name) or {}
+            _cleanup(workdir, settings, keep_video=bool(video.get("has_media")))
+    except Exception:  # noqa: BLE001 - cleanup must never mask the real error
+        logger.debug("cleanup of %s failed", workdir, exc_info=True)
+
+
 def _cleanup(workdir: Path, settings: Settings, keep_video: bool) -> None:
     """Delete the downloaded audio (and the video unless it is being served)."""
     keep: set[str] = set()
     if keep_video:
-        for path in workdir.iterdir():
-            if path.suffix.lower() in {".mp4", ".mkv", ".webm"}:
-                keep.add(path.name)
+        video = db.get_video(workdir.name) or {}
+        if video.get("media_file"):
+            keep.add(video["media_file"])
+        else:
+            for path in workdir.iterdir():
+                if path.suffix.lower() in {".mp4", ".mkv", ".webm"}:
+                    keep.add(path.name)
     for path in list(workdir.iterdir()):
         if path.is_file() and path.name not in keep:
             try:

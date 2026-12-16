@@ -176,12 +176,17 @@ def _audio_duration(path: Path) -> float:
         return 0.0
 
 
-def _split_audio(path: Path, chunk_seconds: int, workdir: Path) -> list[tuple[Path, float]]:
-    """Cut audio into chunks, returning (file, offset_seconds) pairs."""
+def _split_audio(
+    path: Path, chunk_seconds: int, workdir: Path
+) -> list[tuple[Path, float, float]]:
+    """Cut audio into chunks, returning (file, offset_seconds, length_seconds) triples."""
+    chunk_seconds = max(30, int(chunk_seconds or 600))
     duration = _audio_duration(path)
     if duration <= chunk_seconds:
-        return [(path, 0.0)]
-    chunks: list[tuple[Path, float]] = []
+        return [(path, 0.0, duration)]
+    if not shutil.which("ffmpeg"):
+        raise TranscriptionError("ffmpeg is needed to split long audio for the hosted API.")
+    chunks: list[tuple[Path, float, float]] = []
     count = math.ceil(duration / chunk_seconds)
     for index in range(count):
         offset = index * chunk_seconds
@@ -191,8 +196,14 @@ def _split_audio(path: Path, chunk_seconds: int, workdir: Path) -> list[tuple[Pa
             "-ss", str(offset), "-t", str(chunk_seconds), "-i", str(path),
             "-ac", "1", "-ar", "16000", "-b:a", "48k", str(target),
         ]
-        subprocess.run(command, check=True, timeout=600)
-        chunks.append((target, float(offset)))
+        try:
+            subprocess.run(command, check=True, timeout=600, capture_output=True)
+        except subprocess.CalledProcessError as exc:
+            detail = (exc.stderr or b"").decode("utf-8", "replace").strip()[:300]
+            raise TranscriptionError(f"ffmpeg could not cut the audio: {detail}") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise TranscriptionError("ffmpeg took too long to cut the audio.") from exc
+        chunks.append((target, float(offset), float(min(chunk_seconds, duration - offset))))
     return chunks
 
 
@@ -208,29 +219,37 @@ def _transcribe_api(
     language = ""
     with tempfile.TemporaryDirectory() as tmp:
         chunks = _split_audio(audio_path, settings.asr_chunk_seconds, Path(tmp))
-        for index, (chunk, offset) in enumerate(chunks):
+        for index, (chunk, offset, length) in enumerate(chunks):
             if progress:
                 progress(
                     min(95, 5 + int(90 * index / max(1, len(chunks)))),
                     f"Transcribing with the hosted API ({index + 1}/{len(chunks)})",
                 )
-            with chunk.open("rb") as handle:
-                response = httpx.post(
-                    url,
-                    headers={"Authorization": f"Bearer {settings.asr_api_key}"},
-                    files={"file": (chunk.name, handle, "audio/mpeg")},
-                    data={
-                        "model": settings.asr_model,
-                        "response_format": "verbose_json",
-                        "timestamp_granularities[]": "segment",
-                    },
-                    timeout=settings.llm_timeout_seconds,
-                )
+            try:
+                with chunk.open("rb") as handle:
+                    response = httpx.post(
+                        url,
+                        headers={"Authorization": f"Bearer {settings.asr_api_key}"},
+                        files={"file": (chunk.name, handle, "audio/mpeg")},
+                        data={
+                            "model": settings.asr_model,
+                            "response_format": "verbose_json",
+                            "timestamp_granularities[]": "segment",
+                        },
+                        timeout=settings.llm_timeout_seconds,
+                    )
+            except httpx.HTTPError as exc:
+                raise TranscriptionError(f"Could not reach the transcription API at {url}: {exc}") from exc
             if response.status_code >= 400:
                 raise TranscriptionError(
                     f"Transcription API failed ({response.status_code}): {response.text[:300]}"
                 )
-            data = response.json()
+            try:
+                data = response.json()
+            except ValueError as exc:
+                raise TranscriptionError(
+                    f"Transcription API returned non-JSON: {response.text[:300]}"
+                ) from exc
             language = data.get("language", language)
             for segment in data.get("segments", []) or []:
                 segments.append(
@@ -241,7 +260,6 @@ def _transcribe_api(
                     }
                 )
             if not data.get("segments") and data.get("text"):
-                segments.append(
-                    {"start": offset, "end": offset + settings.asr_chunk_seconds, "text": data["text"]}
-                )
+                end = offset + (length or float(data.get("duration") or 0) or settings.asr_chunk_seconds)
+                segments.append({"start": offset, "end": end, "text": data["text"]})
     return {"segments": segments, "language": language, "backend": f"api:{settings.asr_model}"}
