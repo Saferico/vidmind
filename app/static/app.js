@@ -115,6 +115,29 @@ function renderMarkdown(text) {
 /* ------------------------------------------------------------------ */
 /* player                                                              */
 /* ------------------------------------------------------------------ */
+
+/* The iframe API script finishes loading before YT.Player exists; the API
+   announces itself through window.onYouTubeIframeAPIReady.  Waiting for the
+   script's "load" event alone throws "YT.Player is not a constructor". */
+let youTubeApiPromise = null;
+function loadYouTubeApi() {
+  if (window.YT && window.YT.Player) return Promise.resolve();
+  if (youTubeApiPromise) return youTubeApiPromise;
+  youTubeApiPromise = new Promise((resolve, reject) => {
+    const previous = window.onYouTubeIframeAPIReady;
+    window.onYouTubeIframeAPIReady = () => {
+      if (typeof previous === "function") previous();
+      resolve();
+    };
+    const script = document.createElement("script");
+    script.id = "yt-api";
+    script.src = "https://www.youtube.com/iframe_api";
+    script.addEventListener("error", () => { youTubeApiPromise = null; script.remove(); reject(new Error("blocked")); });
+    document.head.appendChild(script);
+  });
+  return youTubeApiPromise;
+}
+
 const Player = {
   kind: null,
   yt: null,
@@ -175,6 +198,7 @@ const Player = {
     host.appendChild(target);
 
     const build = () => {
+      if (!document.getElementById("yt-target")) return; // another video was opened meanwhile
       this.yt = new window.YT.Player("yt-target", {
         videoId: videoId,
         playerVars: { rel: 0, modestbranding: 1, playsinline: 1 },
@@ -188,16 +212,10 @@ const Player = {
       });
     };
 
-    if (window.YT && window.YT.Player) { build(); return; }
-
-    const existing = document.getElementById("yt-api");
-    if (existing) { existing.addEventListener("load", build); return; }
-    const script = document.createElement("script");
-    script.id = "yt-api";
-    script.src = "https://www.youtube.com/iframe_api";
-    script.addEventListener("load", build);
-    script.addEventListener("error", () => { this.kind = "youtube-blocked"; });
-    document.head.appendChild(script);
+    loadYouTubeApi().then(build).catch(() => {
+      this.kind = "youtube-blocked";
+      toast("The YouTube player could not be loaded. Timestamps still work in the transcript.", 6000);
+    });
   },
 
   startClock() {
@@ -517,7 +535,7 @@ function showHome() {
   Player.reset();
   state.video = null;
   state.transcript = [];
-  history.replaceState(null, "", location.pathname);
+  if (location.hash) history.replaceState(null, "", location.pathname);
   loadRecent();
 }
 
@@ -528,7 +546,8 @@ async function openVideo(videoId) {
   try {
     const video = await api("/api/videos/" + videoId);
     state.video = video;
-    history.replaceState(null, "", "#/v/" + videoId);
+    // pushState so the browser's back button returns to the home page.
+    if (location.hash !== "#/v/" + videoId) history.pushState(null, "", "#/v/" + videoId);
     renderMeta(video);
     renderStatus(video);
     Player.load(video.player);
@@ -557,9 +576,15 @@ async function openVideo(videoId) {
 
 function startPolling(videoId) {
   stopPolling();
+  let failures = 0;
+  let inFlight = false;
   state.poll = setInterval(async () => {
+    if (inFlight) return; // a slow response must not pile up requests
+    inFlight = true;
     try {
       const video = await api("/api/videos/" + videoId);
+      failures = 0;
+      if (!state.video || state.video.id !== videoId) { stopPolling(); return; }
       state.video = video;
       renderStatus(video);
       if (video.status === "ready") {
@@ -570,7 +595,15 @@ function startPolling(videoId) {
         stopPolling();
       }
     } catch (error) {
-      stopPolling();
+      // Ride out a brief network blip or a server restart instead of
+      // freezing the progress bar on the first error.
+      failures += 1;
+      if (failures >= 8) {
+        stopPolling();
+        toast("Lost contact with the server. Reload the page to check on this video.", 7000);
+      }
+    } finally {
+      inFlight = false;
     }
   }, 1500);
 }
@@ -721,10 +754,16 @@ $("recent-clear").addEventListener("click", () => { $("recent").hidden = true; }
 
 $("retry-button").addEventListener("click", async () => {
   if (!state.video) return;
+  const button = $("retry-button");
+  button.disabled = true;
   try {
     await api("/api/videos/" + state.video.id + "/retry", { method: "POST" });
     await openVideo(state.video.id);
-  } catch (error) { toast(error.message); }
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    button.disabled = false;
+  }
 });
 
 $("delete-button").addEventListener("click", async () => {
@@ -769,15 +808,22 @@ async function loadHealth() {
   }
 }
 
-function boot() {
-  loadHealth();
+function route() {
   const match = location.hash.match(/^#\/v\/([a-f0-9]+)/);
   if (match) {
-    openVideo(match[1]);
+    if (!state.video || state.video.id !== match[1]) openVideo(match[1]);
+  } else if (state.video) {
+    showHome();
   } else {
     $("home").hidden = false;
     loadRecent();
   }
+}
+
+function boot() {
+  loadHealth();
+  route();
+  window.addEventListener("hashchange", route);
 }
 
 boot();

@@ -31,10 +31,17 @@ STATIC_DIR = Path(__file__).parent / "static"
 async def lifespan(app: FastAPI):
     settings = get_settings()
     db.init_db()
-    interrupted = db.recover_interrupted_jobs()
+    interrupted = db.recover_interrupted_job_ids()
     if interrupted:
-        logger.warning("marked %s interrupted jobs as failed", interrupted)
+        logger.warning("marked %s interrupted jobs as failed", len(interrupted))
     pipeline.start_workers(settings)
+    if interrupted and settings.retry_failed_on_startup:
+        for video_id in interrupted:
+            try:
+                pipeline.retry(video_id)
+            except Exception:  # noqa: BLE001 - one bad row must not stop the boot
+                logger.exception("could not re-queue %s", video_id)
+        logger.info("re-queued %s interrupted jobs (RETRY_FAILED_ON_STARTUP)", len(interrupted))
     logger.info(
         "VidMind ready - transcriber=%s model=%s llm=%s",
         settings.transcriber,
@@ -171,8 +178,12 @@ def create_video(body: CreateVideoRequest) -> dict[str, Any]:
         want_video = True
 
     existing = db.get_video_by_platform_id(platform, platform_id)
-    if existing and not body.force:
-        if existing["status"] in {"ready", "queued", "fetching", "transcribing", "analyzing"}:
+    if existing:
+        if existing["status"] in pipeline.ACTIVE_STATUSES:
+            # Never start a second job for a video that is already in flight,
+            # even with force=true.
+            return serialise(existing)
+        if existing["status"] == "ready" and not body.force:
             return serialise(existing)
 
     video_id = db.create_video(canonical, platform, platform_id)
@@ -217,7 +228,6 @@ def chat(video_id: str, body: ChatRequest) -> dict[str, Any]:
         raise HTTPException(status_code=409, detail="This video has no transcript.")
 
     history = db.list_messages(video_id)
-    db.add_message(video_id, "user", body.question)
     try:
         result = answer_question(
             question=body.question,
@@ -229,6 +239,9 @@ def chat(video_id: str, body: ChatRequest) -> dict[str, Any]:
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    # Store the question only once there is an answer, so a failed request does
+    # not leave an unanswered question in the history.
+    db.add_message(video_id, "user", body.question)
     message = db.add_message(
         video_id, "assistant", result["answer"], citations=result.get("citations", [])
     )
@@ -249,7 +262,10 @@ def clear_messages(video_id: str) -> dict[str, Any]:
 @app.post("/api/videos/{video_id}/retry")
 def retry_video(video_id: str) -> dict[str, Any]:
     _require_video(video_id)
-    pipeline.retry(video_id)
+    try:
+        pipeline.retry(video_id)
+    except pipeline.JobBusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     video = db.get_video(video_id)
     assert video is not None
     return serialise(video)

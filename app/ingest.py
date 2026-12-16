@@ -9,7 +9,6 @@ or ``STORE_VIDEO=true``).
 from __future__ import annotations
 
 import logging
-import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -125,24 +124,23 @@ def fetch_video(
 
     try:
         with yt_dlp.YoutubeDL(options) as ydl:
-            info = ydl.extract_info(url, download=True)
+            # Read the metadata first and check the length *before* downloading,
+            # so a 10-hour video is refused in a second instead of after a long
+            # download.
+            info = ydl.extract_info(url, download=False)
+            info = _single_entry(info)
+            _check_duration(info, settings)
+            if progress:
+                progress(1, "Downloading the video")
+            ydl.download([info.get("webpage_url") or url])
+    except IngestError:
+        raise
     except Exception as exc:  # noqa: BLE001 - yt-dlp raises many types
         raise IngestError(_friendly_error(exc)) from exc
 
-    if not info:
-        raise IngestError("yt-dlp returned no information for that link.")
-    if info.get("_type") == "playlist":
-        entries = [entry for entry in info.get("entries") or [] if entry]
-        if not entries:
-            raise IngestError("That link points to an empty playlist.")
-        info = entries[0]
-
+    info = _single_entry(info)
     duration = float(info.get("duration") or 0)
-    if duration and duration > settings.max_video_minutes * 60:
-        raise IngestError(
-            f"That video is {int(duration // 60)} minutes long. The limit is "
-            f"{settings.max_video_minutes} minutes (raise MAX_VIDEO_MINUTES to change it)."
-        )
+    _check_duration(info, settings)
 
     audio_path = _find_output(workdir, info.get("id", ""), ("mp3", "m4a", "webm", "opus", "wav"))
     if audio_path is None:
@@ -166,12 +164,36 @@ def fetch_video(
     )
 
 
+def _single_entry(info: dict[str, Any] | None) -> dict[str, Any]:
+    if not info:
+        raise IngestError("yt-dlp returned no information for that link.")
+    if info.get("_type") == "playlist":
+        entries = [entry for entry in info.get("entries") or [] if entry]
+        if not entries:
+            raise IngestError("That link points to an empty playlist.")
+        info = entries[0]
+    if info.get("is_live") or info.get("live_status") in {"is_live", "is_upcoming"}:
+        raise IngestError("That is a live stream that has not ended yet. Try again once it is over.")
+    return info
+
+
+def _check_duration(info: dict[str, Any], settings: Settings) -> None:
+    duration = float(info.get("duration") or 0)
+    if duration and duration > settings.max_video_minutes * 60:
+        raise IngestError(
+            f"That video is {int(duration // 60)} minutes long. The limit is "
+            f"{settings.max_video_minutes} minutes (raise MAX_VIDEO_MINUTES to change it)."
+        )
+
+
 def _find_output(directory: Path, video_id: str, extensions: tuple[str, ...]) -> Path | None:
     candidates: list[Path] = []
     for extension in extensions:
         candidates.extend(directory.glob(f"*.{extension}"))
     if not candidates:
-        candidates = [p for p in directory.iterdir() if p.is_file()]
+        candidates = [
+            p for p in directory.iterdir() if p.is_file() and not p.name.endswith((".part", ".ytdl"))
+        ]
     if not candidates:
         return None
     if video_id:

@@ -7,6 +7,7 @@ so the FastAPI request threads and the background worker threads never share one
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
 import threading
 import time
@@ -187,13 +188,8 @@ def delete_video(video_id: str) -> None:
         conn.execute("DELETE FROM videos WHERE id = ?", (video_id,))
     settings = get_settings()
     media = settings.media_dir / video_id
-    if media.exists():
-        for path in sorted(media.rglob("*"), reverse=True):
-            if path.is_file():
-                path.unlink()
-            elif path.is_dir():
-                path.rmdir()
-        media.rmdir()
+    if media.is_dir() and media.resolve().parent == settings.media_dir.resolve():
+        shutil.rmtree(media, ignore_errors=True)
 
 
 def log_event(video_id: str, stage: str, message: str) -> None:
@@ -214,14 +210,28 @@ def list_events(video_id: str, limit: int = 50) -> list[dict[str, Any]]:
 
 
 def recover_interrupted_jobs() -> int:
-    """Jobs that were running when the process died are marked failed on boot."""
+    """Jobs that were queued or running when the process died are marked failed on boot.
+
+    The job queue lives in memory, so a "queued" job is lost on restart just like
+    a running one; left alone it would show "Queued" forever and block a resubmit.
+    """
+    return len(recover_interrupted_job_ids())
+
+
+def recover_interrupted_job_ids() -> list[str]:
     with _write_lock, connection() as conn:
-        cursor = conn.execute(
-            """UPDATE videos SET status = 'failed', error = ?, updated_at = ?
-               WHERE status IN ('fetching', 'transcribing', 'analyzing')""",
-            ("Interrupted by a server restart. Retry the video.", now()),
-        )
-        return cursor.rowcount
+        rows = conn.execute(
+            """SELECT id FROM videos
+               WHERE status IN ('queued', 'fetching', 'transcribing', 'analyzing')"""
+        ).fetchall()
+        ids = [row["id"] for row in rows]
+        if ids:
+            conn.executemany(
+                """UPDATE videos SET status = 'failed', error = ?, stage_message = 'Failed',
+                   updated_at = ? WHERE id = ?""",
+                [("Interrupted by a server restart. Retry the video.", now(), vid) for vid in ids],
+            )
+    return ids
 
 
 # --------------------------------------------------------------------------

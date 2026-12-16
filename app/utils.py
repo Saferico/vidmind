@@ -47,9 +47,11 @@ def format_timestamp(seconds: float | int | None) -> str:
     return f"{minutes}:{secs:02d}"
 
 
+# Lookarounds (not consuming groups) so two timestamps separated by a single
+# character, e.g. "0:30-1:15" or "1:00 2:00", are both found.
 _TS_PATTERNS = [
-    re.compile(r"(?:^|[^0-9])(\d{1,2}):(\d{2}):(\d{2})(?:[^0-9]|$)"),
-    re.compile(r"(?:^|[^0-9:])(\d{1,3}):(\d{2})(?:[^0-9:]|$)"),
+    re.compile(r"(?<![0-9:])(\d{1,2}):([0-5]\d):([0-5]\d)(?![0-9])"),
+    re.compile(r"(?<![0-9:])(\d{1,3}):([0-5]\d)(?![0-9:])"),
 ]
 
 
@@ -68,6 +70,8 @@ def parse_timestamp(value: str | int | float | None) -> int | None:
     try:
         parts = [int(p) for p in parts]
     except ValueError:
+        return None
+    if any(p < 0 for p in parts) or any(p > 59 for p in parts[1:]):
         return None
     if len(parts) == 3:
         return parts[0] * 3600 + parts[1] * 60 + parts[2]
