@@ -237,6 +237,49 @@ def segments_to_text(segments: list[dict], with_timestamps: bool = True) -> str:
     return "\n".join(lines)
 
 
+def _cue_time(seconds: float, separator: str) -> str:
+    millis = max(0, int(round(float(seconds or 0) * 1000)))
+    hours, rest = divmod(millis, 3_600_000)
+    minutes, rest = divmod(rest, 60_000)
+    secs, millis = divmod(rest, 1000)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d}{separator}{millis:03d}"
+
+
+def _cue_end(segments: list[dict], index: int) -> float:
+    """A cue's end, never before its start and never past the next cue."""
+    seg = segments[index]
+    start = float(seg["start"])
+    end = float(seg.get("end") or start)
+    following = float(segments[index + 1]["start"]) if index + 1 < len(segments) else None
+    if end <= start:
+        end = following if following and following > start else start + 2
+    if following is not None and end > following > start:
+        end = following
+    return end
+
+
+def segments_to_srt(segments: list[dict]) -> str:
+    """SubRip subtitles, accepted by every video player and editor."""
+    blocks = []
+    for i, seg in enumerate(segments):
+        start = _cue_time(seg["start"], ",")
+        end = _cue_time(_cue_end(segments, i), ",")
+        blocks.append(f"{i + 1}\n{start} --> {end}\n{seg['text']}\n")
+    return "\n".join(blocks)
+
+
+def segments_to_vtt(segments: list[dict]) -> str:
+    """WebVTT subtitles, the format browsers' <track> element reads."""
+    blocks = ["WEBVTT\n"]
+    for i, seg in enumerate(segments):
+        start = _cue_time(seg["start"], ".")
+        end = _cue_time(_cue_end(segments, i), ".")
+        # "-->" inside cue text would end the cue early.
+        text = str(seg["text"]).replace("-->", "->")
+        blocks.append(f"{start} --> {end}\n{text}\n")
+    return "\n".join(blocks)
+
+
 def chunk_segments(segments: list[dict], max_chars: int = 12000) -> list[dict]:
     """Group consecutive segments into blocks of at most ``max_chars`` characters.
 

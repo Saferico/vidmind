@@ -106,6 +106,7 @@ class Settings:
 
     # --- transcription -----------------------------------------------------
     transcriber: str = "local"  # local | api
+    use_platform_captions: bool = True
     whisper_model: str = "small"
     whisper_device: str = "auto"
     whisper_compute_type: str = "int8"
@@ -168,6 +169,7 @@ def load_settings() -> Settings:
         yt_dlp_proxy=_str("YT_DLP_PROXY", ""),
         download_timeout_seconds=_int("DOWNLOAD_TIMEOUT_SECONDS", 900),
         transcriber=_str("TRANSCRIBER", "local").lower(),
+        use_platform_captions=_bool("USE_PLATFORM_CAPTIONS", True),
         whisper_model=_str("WHISPER_MODEL", "small"),
         whisper_device=_str("WHISPER_DEVICE", "auto"),
         whisper_compute_type=_str("WHISPER_COMPUTE_TYPE", "int8"),

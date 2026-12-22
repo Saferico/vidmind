@@ -85,6 +85,16 @@
           </div>
           <div class="video-actions">
             <a class="ghost-link" id="source-link" target="_blank" rel="noopener noreferrer">Open source</a>
+            <details class="export-menu" id="export-menu" hidden>
+              <summary class="ghost-link">Export</summary>
+              <div class="export-list">
+                <a data-export="md" download>Notes (Markdown)</a>
+                <a data-export="srt" download>Subtitles (SRT)</a>
+                <a data-export="vtt" download>Subtitles (VTT)</a>
+                <a data-export="txt" download>Transcript (text)</a>
+                <a data-export="json" download>Everything (JSON)</a>
+              </div>
+            </details>
             <button class="ghost-link danger" id="delete-button" type="button">Delete</button>
           </div>
         </div>

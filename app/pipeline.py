@@ -19,6 +19,7 @@ from .analysis.analyzer import analyze
 from .config import Settings, get_settings
 from .ingest import IngestError, fetch_video
 from .transcribe import TranscriptionError, transcribe
+from .utils import normalize_segments, segments_to_text
 
 logger = logging.getLogger(__name__)
 
@@ -126,13 +127,25 @@ def _run_job(video_id: str, url: str, want_video: bool) -> None:
             media_file = fetched.video_path.name
             db.update_video(video_id, has_media=1, media_file=media_file)
 
-        db.set_status(video_id, "transcribing", 35, "Transcribing the audio")
-        transcription = transcribe(
-            fetched.audio_path,
-            settings,
-            progress=_progress(video_id, 35, 45, "transcribing"),
-            duration_seconds=fetched.duration_seconds,
-        )
+        caption_segments = getattr(fetched, "caption_segments", None)
+        if caption_segments:
+            # The platform's own captions were good enough: no transcription.
+            segments = normalize_segments(caption_segments)
+            transcription = {
+                "segments": segments,
+                "text": segments_to_text(segments, with_timestamps=False),
+                "language": getattr(fetched, "caption_language", ""),
+                "backend": f"{getattr(fetched, 'caption_kind', '')} captions".strip(),
+                "duration_seconds": segments[-1]["end"] if segments else 0,
+            }
+        else:
+            db.set_status(video_id, "transcribing", 35, "Transcribing the audio")
+            transcription = transcribe(
+                fetched.audio_path,
+                settings,
+                progress=_progress(video_id, 35, 45, "transcribing"),
+                duration_seconds=fetched.duration_seconds,
+            )
         segments = transcription["segments"]
         if db.get_video(video_id) is None:
             _discard(workdir)  # deleted while transcribing

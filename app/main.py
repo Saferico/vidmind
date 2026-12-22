@@ -9,13 +9,14 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import Body, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import db, pipeline
 from .chat import answer as answer_question
 from .config import get_settings
+from .export import ExportError, build_export
 from .utils import UnsupportedURLError, extract_video
 
 logging.basicConfig(
@@ -207,6 +208,48 @@ def get_transcript(video_id: str) -> dict[str, Any]:
     except json.JSONDecodeError:
         segments = []
     return {"id": video_id, "segments": segments, "text": video.get("transcript_text") or ""}
+
+
+@app.get("/api/videos/{video_id}/export")
+def export_video(video_id: str, format: str = "md") -> Response:  # noqa: A002 - query name
+    """Download the notes (md, json) or the transcript as subtitles (srt, vtt) or text (txt)."""
+    video = _require_video(video_id)
+    try:
+        result = build_export(video, format)
+    except ExportError as exc:
+        raise HTTPException(status_code=400 if "Unknown" in str(exc) else 409, detail=str(exc)) from exc
+    return Response(
+        content=result.content,
+        media_type=result.media_type,
+        headers={"Content-Disposition": f'attachment; filename="{result.filename}"'},
+    )
+
+
+@app.get("/api/videos/{video_id}/search")
+def search_transcript(video_id: str, q: str = "", limit: int = 50) -> dict[str, Any]:
+    """Find the moments where every word of ``q`` is said, in order of time."""
+    video = _require_video(video_id)
+    terms = [t for t in q.casefold().split() if t]
+    if not terms:
+        return {"query": q, "matches": []}
+    try:
+        segments = json.loads(video.get("transcript_json") or "[]")
+    except json.JSONDecodeError:
+        segments = []
+    limit = max(1, min(int(limit or 50), 200))
+    matches = []
+    for index, seg in enumerate(segments):
+        # A phrase often spans two caption lines, so look at each line
+        # together with the next one.
+        own = str(seg.get("text", "")).casefold()
+        window = " ".join(str(s.get("text", "")) for s in segments[index:index + 2]).casefold()
+        if any(term in own for term in terms) and all(term in window for term in terms):
+            if matches and matches[-1]["index"] == index - 1:
+                continue  # same phrase as the previous hit
+            matches.append({"index": index, "start": seg.get("start", 0), "end": seg.get("end", 0), "text": seg.get("text", "")})
+            if len(matches) >= limit:
+                break
+    return {"query": q, "matches": matches}
 
 
 @app.get("/api/videos/{video_id}/messages")

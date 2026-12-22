@@ -138,3 +138,29 @@ def test_list_videos(client):
 def test_facebook_player_is_an_embed(client):
     video = client.post("/api/videos", json={"url": "https://www.facebook.com/watch/?v=1234567890"}).json()
     assert video["player"]["kind"] == "facebook"
+
+
+def test_export_and_search_endpoints(client):
+    import json as _json
+
+    video_id = db.create_video("https://youtu.be/dQw4w9WgXcQ", "youtube", "dQw4w9WgXcQ")
+    assert client.get(f"/api/videos/{video_id}/export?format=srt").status_code == 409
+    segments = [
+        {"start": 0, "end": 3, "text": "We roast the beans"},
+        {"start": 3, "end": 6, "text": "then grind them fine"},
+        {"start": 6, "end": 9, "text": "and brew slowly"},
+    ]
+    db.update_video(video_id, title="Coffee", status="ready", transcript_json=_json.dumps(segments),
+                    summary_markdown="## Summary\nBrew slowly.")
+    response = client.get(f"/api/videos/{video_id}/export?format=srt")
+    assert response.status_code == 200
+    assert response.headers["content-disposition"] == 'attachment; filename="coffee.srt"'
+    assert response.text.startswith("1\n00:00:00,000 --> 00:00:03,000\nWe roast the beans")
+    md = client.get(f"/api/videos/{video_id}/export?format=md")
+    assert md.headers["content-type"].startswith("text/markdown") and "Brew slowly." in md.text
+    assert client.get(f"/api/videos/{video_id}/export?format=pdf").status_code == 400
+
+    hits = client.get(f"/api/videos/{video_id}/search", params={"q": "beans grind"}).json()["matches"]
+    assert [h["start"] for h in hits] == [0]  # the phrase spans two caption lines
+    assert client.get(f"/api/videos/{video_id}/search", params={"q": "BREW"}).json()["matches"][0]["start"] == 6
+    assert client.get(f"/api/videos/{video_id}/search", params={"q": ""}).json()["matches"] == []

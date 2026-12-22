@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from . import captions
 from .config import Settings
 
 logger = logging.getLogger(__name__)
@@ -30,12 +31,17 @@ class FetchedVideo:
     channel: str
     duration_seconds: float
     thumbnail_url: str
-    audio_path: Path
+    audio_path: Path | None
     video_path: Path | None = None
     webpage_url: str = ""
     description: str = ""
     language: str = ""
     extra: dict[str, Any] = field(default_factory=dict)
+    # Set when the platform's own caption track was good enough to use, so
+    # the audio does not need to be transcribed.
+    caption_segments: list[dict[str, Any]] | None = None
+    caption_language: str = ""
+    caption_kind: str = ""
 
 
 def _ydl_options(settings: Settings, target: Path, want_video: bool) -> dict[str, Any]:
@@ -130,9 +136,13 @@ def fetch_video(
             info = ydl.extract_info(url, download=False)
             info = _single_entry(info)
             _check_duration(info, settings)
-            if progress:
-                progress(1, "Downloading the video")
-            ydl.download([info.get("webpage_url") or url])
+            caption = _read_captions(ydl, info, settings) if settings.use_platform_captions else None
+            if caption and progress:
+                progress(90, "Using the video's own captions")
+            if not caption or want_video:
+                if progress:
+                    progress(1, "Downloading the video")
+                ydl.download([info.get("webpage_url") or url])
     except IngestError:
         raise
     except Exception as exc:  # noqa: BLE001 - yt-dlp raises many types
@@ -142,8 +152,10 @@ def fetch_video(
     duration = float(info.get("duration") or 0)
     _check_duration(info, settings)
 
-    audio_path = _find_output(workdir, info.get("id", ""), ("mp3", "m4a", "webm", "opus", "wav"))
-    if audio_path is None:
+    audio_path = None
+    if not caption or want_video:
+        audio_path = _find_output(workdir, info.get("id", ""), ("mp3", "m4a", "webm", "opus", "wav"))
+    if audio_path is None and not caption:
         raise IngestError("The audio track could not be extracted. Is ffmpeg installed?")
 
     video_path = None
@@ -161,7 +173,32 @@ def fetch_video(
         description=(info.get("description") or "")[:4000],
         language=info.get("language") or "",
         extra={"extractor": info.get("extractor_key") or info.get("extractor") or ""},
+        caption_segments=caption["segments"] if caption else None,
+        caption_language=caption["language"] if caption else "",
+        caption_kind=caption["kind"] if caption else "",
     )
+
+
+def _read_captions(ydl: Any, info: dict[str, Any], settings: Settings) -> dict[str, Any] | None:
+    """Fetch and parse the best caption track, or ``None`` to transcribe instead.
+
+    Any failure here only means the slower path is taken, so it is logged and
+    swallowed rather than failing the job.
+    """
+    track = captions.choose_track(info, settings.whisper_language)
+    if not track:
+        return None
+    try:
+        with ydl.urlopen(track["url"]) as response:
+            raw = response.read()
+        text = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
+        segments = captions.parse_captions(text)
+    except Exception:  # noqa: BLE001 - captions are an optimisation only
+        logger.info("caption track %s could not be read; transcribing instead", track.get("language"), exc_info=True)
+        return None
+    if not captions.usable(segments):
+        return None
+    return {"segments": segments, "language": track["language"], "kind": track["kind"]}
 
 
 def _single_entry(info: dict[str, Any] | None) -> dict[str, Any]:
