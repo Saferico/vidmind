@@ -437,6 +437,15 @@ function renderMeta(video) {
   }
   $("video-meta").textContent = bits.join(" · ");
   $("source-link").href = video.url;
+  const exportMenu = $("export-menu");
+  if (exportMenu) {
+    // Exports are built from the stored transcript, so they only make sense
+    // once the video is ready.
+    exportMenu.hidden = video.status !== "ready";
+    exportMenu.querySelectorAll("[data-export]").forEach((a) => {
+      a.href = "/api/videos/" + encodeURIComponent(video.id) + "/export?format=" + a.dataset.export;
+    });
+  }
   document.title = (video.title || "VidMind") + " - VidMind";
 }
 

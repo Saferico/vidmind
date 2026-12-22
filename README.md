@@ -86,6 +86,8 @@ If you want better writing and you are willing to pay per token, set these in `.
 | Anthropic | `anthropic` | `LLM_API_KEY=sk-ant-...` **and** `LLM_MODEL` (set a model your account can use) |
 | Any OpenAI-compatible server | `custom` | `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY` if the server wants one |
 
+Most YouTube videos already carry captions. VidMind reads the video's own caption track when there is one in the spoken language (human subtitles first, then YouTube's automatic captions, never machine translations), so it skips the download and Whisper entirely and the video is ready in seconds. `USE_PLATFORM_CAPTIONS=false` turns this off.
+
 Hosted transcription is also optional: `TRANSCRIBER=api` with `ASR_API_KEY` sends the audio to an OpenAI-compatible `/audio/transcriptions` endpoint (OpenAI, Groq, a whisper.cpp server). Long audio is cut into chunks with ffmpeg and the timestamps are re-offset, so a two-hour video still works.
 
 Every setting is documented in [`.env.example`](.env.example).
@@ -147,6 +149,7 @@ The ones you are most likely to touch (the full list is in `.env.example`):
 | `VIDMIND_DATA_DIR` | `./data` | SQLite file and downloaded media |
 | `VIDMIND_PORT` | `8000` | HTTP port |
 | `MAX_VIDEO_MINUTES` | `240` | Refuse anything longer |
+| `USE_PLATFORM_CAPTIONS` | `true` | Read the video's own captions when they exist instead of transcribing |
 | `TRANSCRIBER` | `local` | `local` (faster-whisper) or `api` |
 | `WHISPER_MODEL` | `small` | `tiny`, `base`, `small`, `medium`, `large-v3` |
 | `WHISPER_DEVICE` | `auto` | `cpu` or `cuda` |
@@ -171,6 +174,8 @@ Everything the UI does is a small JSON API, so you can drive it from a script.
 | `GET` | `/api/videos` | Recent videos |
 | `GET` | `/api/videos/{id}` | Status, progress, summary, mind map, player info |
 | `GET` | `/api/videos/{id}/transcript` | Segments with timestamps |
+| `GET` | `/api/videos/{id}/export?format=md` | Download notes (`md`, `json`) or the transcript as subtitles (`srt`, `vtt`) or text (`txt`) |
+| `GET` | `/api/videos/{id}/search?q=...` | Moments in the transcript where every word of the query is said |
 | `POST` | `/api/videos/{id}/chat` | `{"question": "..."}` - answer plus citations |
 | `GET`/`DELETE` | `/api/videos/{id}/messages` | Chat history |
 | `POST` | `/api/videos/{id}/retry` | Retry (reuses the transcript when it already exists) |
