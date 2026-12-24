@@ -711,6 +711,18 @@ async function submitUrl(event) {
   button.disabled = true;
   button.textContent = "Starting...";
   try {
+    if (/youtube\.com\/playlist\?/i.test(value)) {
+      // A playlist queues every video; the first one opens and the rest show
+      // up in the recent list as they finish.
+      const playlist = await api("/api/playlists", {
+        method: "POST",
+        body: JSON.stringify({ url: value }),
+      });
+      input.value = "";
+      toast("Mapping " + playlist.count + (playlist.count === 1 ? " video" : " videos") + " from " + playlist.title, 6000);
+      if (playlist.videos && playlist.videos.length) await openVideo(playlist.videos[0].id);
+      return;
+    }
     const video = await api("/api/videos", {
       method: "POST",
       body: JSON.stringify({ url: value }),

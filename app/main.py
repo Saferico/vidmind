@@ -17,7 +17,8 @@ from . import db, pipeline
 from .chat import answer as answer_question
 from .config import get_settings
 from .export import ExportError, build_export
-from .utils import UnsupportedURLError, extract_video
+from .ingest import IngestError, list_playlist
+from .utils import UnsupportedURLError, extract_video, playlist_id
 
 logging.basicConfig(
     level=logging.INFO,
@@ -61,6 +62,12 @@ app = FastAPI(title="VidMind", version="1.0.0", lifespan=lifespan)
 # --------------------------------------------------------------------------
 class CreateVideoRequest(BaseModel):
     url: str = Field(..., min_length=4, max_length=2000)
+    force: bool = False
+
+
+class CreatePlaylistRequest(BaseModel):
+    url: str = Field(..., min_length=4, max_length=2000)
+    limit: int = Field(25, ge=1, le=50)
     force: bool = False
 
 
@@ -171,8 +178,39 @@ def list_videos(limit: int = 30) -> dict[str, Any]:
 
 @app.post("/api/videos", status_code=201)
 def create_video(body: CreateVideoRequest) -> dict[str, Any]:
+    if playlist_id(body.url):
+        raise HTTPException(
+            status_code=400,
+            detail="That is a playlist. Send it to /api/playlists to map every video in it.",
+        )
+    return _start_video(body.url, body.force)
+
+
+@app.post("/api/playlists", status_code=201)
+def create_playlist(body: CreatePlaylistRequest) -> dict[str, Any]:
+    """Queue every video of a YouTube playlist (up to ``limit``) at once.
+
+    Videos already mapped are returned as they are, so pasting the same
+    playlist again only queues the new ones.
+    """
+    if not playlist_id(body.url):
+        raise HTTPException(status_code=400, detail="That is not a YouTube playlist link.")
+    try:
+        playlist = list_playlist(body.url.strip(), get_settings(), limit=body.limit)
+    except IngestError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    videos, skipped = [], []
+    for entry in playlist["entries"]:
+        try:
+            videos.append(_start_video(entry["url"], body.force))
+        except UnsupportedURLError:
+            skipped.append(entry["url"])
+    return {"title": playlist["title"], "count": len(videos), "videos": videos, "skipped": skipped}
+
+
+def _start_video(raw_url: str, force: bool) -> dict[str, Any]:
     settings = get_settings()
-    url = body.url.strip()
+    url = raw_url.strip()
     try:
         ref = extract_video(url)
         platform, platform_id, canonical = ref.platform, ref.video_id, ref.canonical_url
@@ -189,7 +227,7 @@ def create_video(body: CreateVideoRequest) -> dict[str, Any]:
             # Never start a second job for a video that is already in flight,
             # even with force=true.
             return serialise(existing)
-        if existing["status"] == "ready" and not body.force:
+        if existing["status"] == "ready" and not force:
             return serialise(existing)
 
     video_id = db.create_video(canonical, platform, platform_id)

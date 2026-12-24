@@ -183,6 +183,24 @@ def extract_video(url: str) -> VideoRef:
     )
 
 
+def playlist_id(url: str) -> str | None:
+    """The YouTube playlist id when ``url`` is a playlist page, else ``None``.
+
+    A watch link that merely carries ``&list=`` is a single video (that is
+    what the person clicked), so only /playlist links count.
+    """
+    raw = (url or "").strip()
+    if not re.match(r"^https?://", raw, re.I):
+        raw = "https://" + raw
+    if _host(raw) not in YOUTUBE_HOSTS:
+        return None
+    parsed = urlparse(raw)
+    if parsed.path.rstrip("/") != "/playlist":
+        return None
+    value = (parse_qs(parsed.query).get("list") or [""])[0]
+    return value if re.fullmatch(r"[A-Za-z0-9_-]{10,64}", value) else None
+
+
 def _quote(value: str) -> str:
     from urllib.parse import quote
 

@@ -269,6 +269,53 @@ def _find_output(directory: Path, video_id: str, extensions: tuple[str, ...]) ->
     return max(candidates, key=lambda p: p.stat().st_size)
 
 
+def list_playlist(url: str, settings: Settings, limit: int = 25) -> dict[str, Any]:
+    """The videos of a playlist, without downloading any of them.
+
+    Returns ``{"title", "entries": [{"url", "title"}]}`` with at most ``limit``
+    entries, in playlist order; private and deleted entries are skipped.
+    """
+    try:
+        import yt_dlp
+    except ImportError as exc:  # pragma: no cover
+        raise IngestError("yt-dlp is not installed. Run `pip install yt-dlp`.") from exc
+    options: dict[str, Any] = {
+        "quiet": True,
+        "no_warnings": True,
+        "extract_flat": "in_playlist",
+        "playlistend": max(1, int(limit)) + 10,  # room for skipped entries
+        "socket_timeout": 30,
+    }
+    if settings.yt_dlp_cookies_file:
+        options["cookiefile"] = settings.yt_dlp_cookies_file
+    if settings.yt_dlp_proxy:
+        options["proxy"] = settings.yt_dlp_proxy
+    try:
+        with yt_dlp.YoutubeDL(options) as ydl:
+            info = ydl.extract_info(url, download=False) or {}
+    except Exception as exc:  # noqa: BLE001
+        raise IngestError(_friendly_error(exc)) from exc
+    entries = []
+    for entry in info.get("entries") or []:
+        if not isinstance(entry, dict):
+            continue
+        title = (entry.get("title") or "").strip()
+        if title in {"[Private video]", "[Deleted video]"}:
+            continue
+        video_id = entry.get("id") or ""
+        link = entry.get("url") or entry.get("webpage_url") or ""
+        if video_id and not str(link).startswith("http"):
+            link = f"https://www.youtube.com/watch?v={video_id}"
+        if not link:
+            continue
+        entries.append({"url": link, "title": title})
+        if len(entries) >= limit:
+            break
+    if not entries:
+        raise IngestError("That playlist has no public videos.")
+    return {"title": (info.get("title") or "Playlist").strip(), "entries": entries}
+
+
 def probe_metadata(url: str, settings: Settings) -> dict[str, Any]:
     """Cheap metadata-only pass, used to show a title before the download starts."""
     try:

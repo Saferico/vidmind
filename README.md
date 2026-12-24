@@ -171,6 +171,7 @@ Everything the UI does is a small JSON API, so you can drive it from a script.
 | Method | Path | Purpose |
 |---|---|---|
 | `POST` | `/api/videos` | `{"url": "..."}` - start a job, returns the video |
+| `POST` | `/api/playlists` | `{"url": "https://www.youtube.com/playlist?list=...", "limit": 25}` - queue every video of a playlist (up to 50); videos already mapped are reused |
 | `GET` | `/api/videos` | Recent videos |
 | `GET` | `/api/videos/{id}` | Status, progress, summary, mind map, player info |
 | `GET` | `/api/videos/{id}/transcript` | Segments with timestamps |
