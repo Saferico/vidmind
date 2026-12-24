@@ -360,13 +360,21 @@ function renderMindmap(map) {
   host.appendChild(list);
 }
 
-function renderSummary(markdown) {
+function renderSummary(markdown, chapters) {
   const host = $("summary");
+  // The uploader's own chapters come first: they are the outline the video
+  // was made with, and each one jumps the player to its start.
+  let head = "";
+  if (Array.isArray(chapters) && chapters.length) {
+    head = '<h3>Chapters</h3><ol class="chapters">' + chapters.map((c) =>
+      '<li><button class="ts" type="button" data-t="' + Math.floor(Number(c.start) || 0) + '">' +
+      fmtTime(c.start) + "</button> " + escapeHtml(String(c.title || "")) + "</li>").join("") + "</ol>";
+  }
   if (!markdown) {
-    host.innerHTML = '<p class="muted small">No summary yet.</p>';
+    host.innerHTML = head + '<p class="muted small">No summary yet.</p>';
     return;
   }
-  host.innerHTML = renderMarkdown(markdown);
+  host.innerHTML = head + renderMarkdown(markdown);
 }
 
 function renderTranscript(segments, filter) {
@@ -563,7 +571,7 @@ async function openVideo(videoId) {
 
     if (video.status === "ready") {
       $("summary").innerHTML = "";
-      renderSummary(video.summary_markdown);
+      renderSummary(video.summary_markdown, video.chapters);
       renderMindmap(video.mindmap);
       const transcript = await api("/api/videos/" + videoId + "/transcript");
       state.transcript = transcript.segments || [];
@@ -619,6 +627,39 @@ function startPolling(videoId) {
 
 function stopPolling() {
   if (state.poll) { clearInterval(state.poll); state.poll = null; }
+}
+
+/* Search across every ready video: which ones talk about it, and where. */
+let librarySeq = 0;
+async function searchLibrary(query) {
+  const host = $("library-results");
+  const mine = ++librarySeq;
+  if (!query.trim()) { host.hidden = true; host.innerHTML = ""; $("recent-cards").hidden = false; return; }
+  let data;
+  try {
+    data = await api("/api/search?q=" + encodeURIComponent(query));
+  } catch (error) {
+    return;
+  }
+  if (mine !== librarySeq) return; // a newer search started
+  $("recent-cards").hidden = true;
+  host.hidden = false;
+  const results = data.results || [];
+  if (!results.length) {
+    host.innerHTML = '<p class="muted small">Nothing in your videos says that.</p>';
+    return;
+  }
+  host.innerHTML = results.map((r) => {
+    const v = r.video;
+    const moments = (r.matches || []).map((m) =>
+      '<li><button class="lib-hit" type="button" data-video="' + escapeHtml(v.id) + '" data-at="' +
+      Math.floor(Number(m.start) || 0) + '"><span class="lib-time">' + fmtTime(m.start) + "</span> " +
+      escapeHtml(m.text) + "</button></li>").join("");
+    const more = r.total > (r.matches || []).length ? '<p class="muted small">and ' + (r.total - r.matches.length) + " more</p>" : "";
+    return '<div class="lib-result"><button class="lib-title" type="button" data-video="' + escapeHtml(v.id) + '">' +
+      escapeHtml(v.title) + '</button><span class="muted small"> ' + escapeHtml(v.channel || "") +
+      " · " + r.total + (r.total === 1 ? " moment" : " moments") + "</span><ul>" + moments + "</ul>" + more + "</div>";
+  }).join("");
 }
 
 async function loadRecent() {
@@ -727,6 +768,12 @@ async function ask(event) {
 /* wiring                                                              */
 /* ------------------------------------------------------------------ */
 document.addEventListener("click", (event) => {
+  const hit = event.target.closest(".lib-hit, .lib-title");
+  if (hit) {
+    const at = hit.dataset.at;
+    openVideo(hit.dataset.video).then(() => { if (at != null) Player.seek(Number(at)); });
+    return;
+  }
   const stamp = event.target.closest(".ts");
   if (stamp) {
     Player.seek(Number(stamp.dataset.t));
@@ -836,3 +883,15 @@ function boot() {
 }
 
 boot();
+
+(() => {
+  const form = $("library-form");
+  const input = $("library-input");
+  if (!form || !input) return;
+  let timer;
+  input.addEventListener("input", () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => searchLibrary(input.value), 200);
+  });
+  form.addEventListener("submit", (event) => { event.preventDefault(); searchLibrary(input.value); });
+})();

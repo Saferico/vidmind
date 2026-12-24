@@ -45,7 +45,8 @@ CREATE TABLE IF NOT EXISTS videos (
     media_file        TEXT,
     created_at        REAL NOT NULL,
     updated_at        REAL NOT NULL,
-    finished_at       REAL
+    finished_at       REAL,
+    chapters_json     TEXT
 );
 
 CREATE TABLE IF NOT EXISTS messages (
@@ -94,9 +95,19 @@ def connection() -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
+# Columns added after the first release. CREATE TABLE IF NOT EXISTS leaves an
+# existing database as it was, so they are added here when missing.
+_ADDED_COLUMNS = {"videos": {"chapters_json": "TEXT"}}
+
+
 def init_db() -> None:
     with connection() as conn:
         conn.executescript(SCHEMA)
+        for table, columns in _ADDED_COLUMNS.items():
+            have = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+            for name, kind in columns.items():
+                if name not in have:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
 
 
 def now() -> float:
@@ -164,7 +175,7 @@ def update_video(video_id: str, **fields: Any) -> None:
         "status", "progress", "stage_message", "error", "analysis_mode",
         "llm_provider", "llm_model", "summary_markdown", "mindmap_json",
         "transcript_json", "transcript_text", "word_count", "finished_at",
-        "has_media", "media_file",
+        "has_media", "media_file", "chapters_json",
     }
     updates = {key: value for key, value in fields.items() if key in allowed}
     if not updates:

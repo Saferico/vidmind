@@ -175,6 +175,7 @@ Everything the UI does is a small JSON API, so you can drive it from a script.
 | `GET` | `/api/videos/{id}` | Status, progress, summary, mind map, player info |
 | `GET` | `/api/videos/{id}/transcript` | Segments with timestamps |
 | `GET` | `/api/videos/{id}/export?format=md` | Download notes (`md`, `json`) or the transcript as subtitles (`srt`, `vtt`) or text (`txt`) |
+| `GET` | `/api/search?q=...` | Search every ready video at once: which videos say it, and the moments |
 | `GET` | `/api/videos/{id}/search?q=...` | Moments in the transcript where every word of the query is said |
 | `POST` | `/api/videos/{id}/chat` | `{"question": "..."}` - answer plus citations |
 | `GET`/`DELETE` | `/api/videos/{id}/messages` | Chat history |
@@ -196,7 +197,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-The suite is offline: no network, no model, no whisper. It covers URL parsing, timestamps, transcript chunking, retrieval, mind-map validation, the extractive analyser, the model path (with a stub client that returns canned replies and JSON), the chat and its citations, the SQLite layer, the whole job with fetch and transcribe stubbed, and the HTTP routes.
+The suite is offline: no network, no model, no whisper. It covers URL parsing, timestamps, transcript chunking, retrieval, mind-map validation, the extractive analyser, the model path (with a stub client that returns canned replies and JSON), the chat and its citations, the SQLite layer, the whole job with fetch and transcribe stubbed, and the HTTP routes. GitHub Actions runs it on every push to `main` and on pull requests (`.github/workflows/tests.yml`).
 
 `tests/fixtures/sample_transcript.json` is a small synthetic transcript so the analyser and the mind map can be exercised without downloading anything.
 

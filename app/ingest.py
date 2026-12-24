@@ -39,6 +39,8 @@ class FetchedVideo:
     extra: dict[str, Any] = field(default_factory=dict)
     # Set when the platform's own caption track was good enough to use, so
     # the audio does not need to be transcribed.
+    # The uploader's own chapters (YouTube "0:00 Intro" lines), when present.
+    chapters: list[dict[str, Any]] = field(default_factory=list)
     caption_segments: list[dict[str, Any]] | None = None
     caption_language: str = ""
     caption_kind: str = ""
@@ -173,10 +175,37 @@ def fetch_video(
         description=(info.get("description") or "")[:4000],
         language=info.get("language") or "",
         extra={"extractor": info.get("extractor_key") or info.get("extractor") or ""},
+        chapters=normalize_chapters(info.get("chapters"), duration),
         caption_segments=caption["segments"] if caption else None,
         caption_language=caption["language"] if caption else "",
         caption_kind=caption["kind"] if caption else "",
     )
+
+
+def normalize_chapters(raw: Any, duration: float = 0) -> list[dict[str, Any]]:
+    """yt-dlp's ``chapters`` as ``[{start, end, title}]``, sorted, with gaps filled."""
+    chapters: list[dict[str, Any]] = []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or "").strip()
+        try:
+            start = float(item.get("start_time"))
+        except (TypeError, ValueError):
+            continue
+        if not title or start < 0:
+            continue
+        try:
+            end = float(item.get("end_time"))
+        except (TypeError, ValueError):
+            end = 0.0
+        chapters.append({"start": round(start, 2), "end": round(end, 2), "title": title[:200]})
+    chapters.sort(key=lambda c: c["start"])
+    for i, chapter in enumerate(chapters):
+        following = chapters[i + 1]["start"] if i + 1 < len(chapters) else (duration or chapter["end"])
+        if not chapter["end"] or chapter["end"] <= chapter["start"] or chapter["end"] > following > chapter["start"]:
+            chapter["end"] = round(max(following, chapter["start"]), 2)
+    return chapters
 
 
 def _read_captions(ydl: Any, info: dict[str, Any], settings: Settings) -> dict[str, Any] | None:

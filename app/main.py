@@ -92,6 +92,10 @@ def player_for(video: dict[str, Any]) -> dict[str, Any]:
 
 
 def serialise(video: dict[str, Any], *, include_transcript: bool = False) -> dict[str, Any]:
+    try:
+        chapters = json.loads(video.get("chapters_json") or "[]")
+    except json.JSONDecodeError:
+        chapters = []
     mindmap = None
     if video.get("mindmap_json"):
         try:
@@ -117,6 +121,7 @@ def serialise(video: dict[str, Any], *, include_transcript: bool = False) -> dic
         "llm_model": video.get("llm_model"),
         "summary_markdown": video.get("summary_markdown") or "",
         "mindmap": mindmap,
+        "chapters": chapters if isinstance(chapters, list) else [],
         "word_count": video.get("word_count") or 0,
         "created_at": video.get("created_at"),
         "finished_at": video.get("finished_at"),
@@ -225,31 +230,77 @@ def export_video(video_id: str, format: str = "md") -> Response:  # noqa: A002 -
     )
 
 
+def _find_moments(segments: list[dict[str, Any]], q: str, limit: int) -> list[dict[str, Any]]:
+    """Moments where every word of ``q`` is said, in order of time.
+
+    A phrase often spans two caption lines, so each line is looked at together
+    with the next one; the line itself must contain at least one of the words.
+    """
+    terms = [t for t in q.casefold().split() if t]
+    if not terms:
+        return []
+    matches: list[dict[str, Any]] = []
+    for index, seg in enumerate(segments):
+        own = str(seg.get("text", "")).casefold()
+        window = " ".join(str(s.get("text", "")) for s in segments[index:index + 2]).casefold()
+        whole = all(term in own for term in terms)
+        if whole or (any(term in own for term in terms) and all(term in window for term in terms)):
+            if not whole and matches and matches[-1]["index"] == index - 1:
+                continue  # the rest of a phrase already found on the line before
+            matches.append({"index": index, "start": seg.get("start", 0), "end": seg.get("end", 0), "text": seg.get("text", "")})
+            if len(matches) >= limit:
+                break
+    return matches
+
+
+def _load_segments(video: dict[str, Any]) -> list[dict[str, Any]]:
+    try:
+        segments = json.loads(video.get("transcript_json") or "[]")
+    except json.JSONDecodeError:
+        return []
+    return segments if isinstance(segments, list) else []
+
+
 @app.get("/api/videos/{video_id}/search")
 def search_transcript(video_id: str, q: str = "", limit: int = 50) -> dict[str, Any]:
     """Find the moments where every word of ``q`` is said, in order of time."""
     video = _require_video(video_id)
-    terms = [t for t in q.casefold().split() if t]
-    if not terms:
-        return {"query": q, "matches": []}
-    try:
-        segments = json.loads(video.get("transcript_json") or "[]")
-    except json.JSONDecodeError:
-        segments = []
     limit = max(1, min(int(limit or 50), 200))
-    matches = []
-    for index, seg in enumerate(segments):
-        # A phrase often spans two caption lines, so look at each line
-        # together with the next one.
-        own = str(seg.get("text", "")).casefold()
-        window = " ".join(str(s.get("text", "")) for s in segments[index:index + 2]).casefold()
-        if any(term in own for term in terms) and all(term in window for term in terms):
-            if matches and matches[-1]["index"] == index - 1:
-                continue  # same phrase as the previous hit
-            matches.append({"index": index, "start": seg.get("start", 0), "end": seg.get("end", 0), "text": seg.get("text", "")})
-            if len(matches) >= limit:
-                break
-    return {"query": q, "matches": matches}
+    return {"query": q, "matches": _find_moments(_load_segments(video), q, limit)}
+
+
+@app.get("/api/search")
+def search_library(q: str = "", limit: int = 20) -> dict[str, Any]:
+    """Search every ready video at once: which videos talk about ``q``, and where.
+
+    Videos whose title matches come first, then the ones that say it most.
+    """
+    query = q.strip()
+    if not query:
+        return {"query": q, "results": []}
+    terms = [t for t in query.casefold().split() if t]
+    limit = max(1, min(int(limit or 20), 100))
+    results = []
+    for video in db.list_videos(limit=1000, status="ready"):
+        moments = _find_moments(_load_segments(video), query, 1000)
+        title = f"{video.get('title') or ''} {video.get('channel') or ''}".casefold()
+        title_hit = all(term in title for term in terms)
+        if not moments and not title_hit:
+            continue
+        results.append({
+            "video": {
+                "id": video["id"],
+                "title": video.get("title") or "Untitled video",
+                "channel": video.get("channel") or "",
+                "thumbnail_url": video.get("thumbnail_url") or "",
+                "duration_seconds": video.get("duration_seconds") or 0,
+            },
+            "title_match": title_hit,
+            "total": len(moments),
+            "matches": moments[:5],
+        })
+    results.sort(key=lambda r: (not r["title_match"], -r["total"]))
+    return {"query": q, "results": results[:limit]}
 
 
 @app.get("/api/videos/{video_id}/messages")

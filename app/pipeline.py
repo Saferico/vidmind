@@ -121,6 +121,7 @@ def _run_job(video_id: str, url: str, want_video: bool) -> None:
             channel=fetched.channel,
             duration_seconds=fetched.duration_seconds,
             thumbnail_url=fetched.thumbnail_url,
+            chapters_json=json.dumps(getattr(fetched, "chapters", None) or [], ensure_ascii=False),
         )
         media_file = ""
         if fetched.video_path and fetched.video_path.exists():

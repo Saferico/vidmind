@@ -591,3 +591,16 @@ main { max-width: 1400px; margin: 0 auto; padding: 0 28px 80px; }
 }
 .export-list a { padding: 7px 10px; border-radius: 6px; color: inherit; text-decoration: none; font-size: 14px; }
 .export-list a:hover { background: var(--accent-soft); }
+
+.chapters { margin: 0 0 18px; padding-inline-start: 0; list-style: none; display: grid; gap: 6px; }
+.chapters li { display: flex; gap: 10px; align-items: baseline; }
+
+.library-search { margin: 14px 0; }
+.library-search .search { width: 100%; }
+.library-results { display: grid; gap: 14px; margin-bottom: 18px; }
+.lib-result ul { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 4px; }
+.lib-title, .lib-hit { background: none; border: 0; padding: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.lib-title { font-weight: 600; color: var(--text); }
+.lib-hit { color: var(--muted); }
+.lib-hit:hover, .lib-title:hover { color: var(--accent); }
+.lib-time { font-family: var(--mono); color: var(--accent); margin-right: 6px; }

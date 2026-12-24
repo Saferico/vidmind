@@ -58,6 +58,18 @@ def to_markdown(video: dict[str, Any]) -> str:
         meta.append(f"**Source:** {video['url']}")
     if meta:
         lines += ["  \n".join(meta), ""]
+    try:
+        chapters = json.loads(video.get("chapters_json") or "[]")
+    except json.JSONDecodeError:
+        chapters = []
+    if chapters:
+        lines += ["## Chapters", ""]
+        for chapter in chapters:
+            stamp = format_timestamp(chapter.get("start"))
+            link = timestamp_url(video.get("url") or "", float(chapter.get("start") or 0))
+            label = f"[{stamp}]({link})" if link else f"`{stamp}`"
+            lines.append(f"- {label} {str(chapter.get('title', '')).strip()}")
+        lines.append("")
     summary = (video.get("summary_markdown") or "").strip()
     if summary:
         lines += [summary, ""]
@@ -98,6 +110,7 @@ def build_export(video: dict[str, Any], fmt: str) -> Export:
         "url": video.get("url") or "",
         "duration_seconds": video.get("duration_seconds") or 0,
         "language": video.get("language") or "",
+        "chapters": json.loads(video.get("chapters_json") or "[]") if video.get("chapters_json") else [],
         "summary_markdown": video.get("summary_markdown") or "",
         "segments": segments,
     }
